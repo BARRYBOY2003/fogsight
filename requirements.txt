@@ -1,0 +1,16 @@
+# Core (every machine)
+paho-mqtt>=2.0
+pyyaml>=6.0
+numpy>=1.24
+opencv-python>=4.8      # includes ArUco (cv2.aruco) since 4.7
+aiohttp>=3.9            # helmet gateway, fake camera, cloud baseline
+psutil>=5.9             # CPU load in heartbeats
+
+# Zone nodes and the cloud server (person detection)
+ultralytics>=8.1        # pulls in PyTorch; see docs/SETUP.md for the GPU version
+
+# Optional: HTTPS certificate for the helmet compass (tools/make_cert.py)
+cryptography>=41
+
+# Tests
+pytest>=7

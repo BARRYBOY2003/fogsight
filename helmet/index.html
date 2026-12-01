@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#05080c">
+<title>FogSight helmet</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05080c; color: #e6edf3;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; touch-action: manipulation; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hud { position: fixed; top: 0; left: 0; right: 0; display: flex; gap: 6px; padding: 8px; flex-wrap: wrap;
+    background: rgba(0,0,0,.55); font-size: 13px; }
+  .pill { padding: 3px 9px; border-radius: 999px; background: #1f2937; white-space: nowrap; }
+  .ok { background: #065f46; } .bad { background: #991b1b; } .warn { background: #92400e; }
+  #bar { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 6px; padding: 8px;
+    background: rgba(0,0,0,.65); }
+  button { flex: 1; padding: 12px 4px; font-size: 14px; border: 0; border-radius: 8px;
+    background: #1f2937; color: #e6edf3; }
+  button.on { background: #2563eb; }
+  #banner { position: fixed; top: 42%; left: 0; right: 0; text-align: center; font-size: 24px; font-weight: 700;
+    background: rgba(153,27,27,.88); padding: 14px; display: none; }
+  #toast { position: fixed; top: 52px; left: 50%; transform: translateX(-50%); max-width: 90vw;
+    background: #111827; border: 1px solid #374151; padding: 8px 14px; border-radius: 8px; display: none;
+    font-size: 15px; text-align: center; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <span id="conn" class="pill bad">offline</span>
+  <span id="zone" class="pill">position ?</span>
+  <span id="people" class="pill">0 people</span>
+  <span id="lat" class="pill">latency –</span>
+  <span id="cmp" class="pill warn">compass off</span>
+</div>
+<div id="banner">NO DATA</div>
+<div id="toast"></div>
+<div id="bar">
+  <button id="bView">Map</button>
+  <button id="bCompass">Start compass</button>
+  <button id="bAlign">Align</button>
+  <button id="bAll">Nearby only</button>
+</div>
+<script>
+'use strict';
+// ------------------------------------------------------------------ state
+const qs = new URLSearchParams(location.search);
+const HELMET = qs.get('helmet') || 'H1';
+const $ = id => document.getElementById(id);
+const cv = $('c'), ctx = cv.getContext('2d');
+let cfg = null, st = null, ws = null, lastMsgAt = 0;
+let offset = 0, rtts = [], syncCount = 0;          // coordinator clock (ms) = Date.now() + offset
+let compassDeg = null;
+let alignDeg = parseFloat(localStorage.getItem('fs_align_' + HELMET));
+let view = 'radar', nearbyOnly = true;
+let latSamples = [], latWindow = [], lastArrival = 0, maxGap = 0;
+let mapT = null;                                    // map transform, for taps
+let battery = null;
+
+const coordNow = () => Date.now() + offset;
+const send = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+function setPill(id, text, cls) { const e = $(id); e.textContent = text; e.className = 'pill ' + (cls || ''); }
+let toastTimer = null;
+function toast(text) {
+  const t = $('toast'); t.textContent = text; t.style.display = 'block';
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = 'none', 3500);
+}
+const zoneName = z => (cfg && cfg.zones[z]) ? cfg.zones[z].name : z;
+
+// ------------------------------------------------------------------ link
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws?helmet=${encodeURIComponent(HELMET)}`);
+  ws.onopen = () => { setPill('conn', 'online', 'ok'); syncCount = 0; rtts = []; };
+  ws.onclose = () => { setPill('conn', 'offline', 'bad'); setTimeout(connect, 1000); };
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'config') cfg = m;
+    else if (m.type === 'time_resp') onTime(m);
+    else if (m.type === 'tracks') onTracks(m.data);
+    else if (m.type === 'event') onEvent(m.data);
+  };
+}
+
+// NTP-style clock sync with the gateway (same machine as the coordinator)
+function onTime(m) {
+  const t1 = Date.now(), rtt = t1 - m.t0;
+  rtts.push([rtt, m.ts - (m.t0 + t1) / 2]);
+  if (rtts.length > 10) rtts.shift();
+  offset = rtts.reduce((a, b) => (b[0] < a[0] ? b : a))[1];
+}
+setInterval(() => { if (syncCount < 8 || syncCount % 10 === 0) send({ type: 'time_req', t0: Date.now() }); syncCount++; }, 500);
+
+// heartbeat, so the coordinator knows this helmet is alive
+setInterval(() => send({ type: 'hb', battery }), 1000);
+if (navigator.getBattery) navigator.getBattery().then(b => {
+  const upd = () => battery = Math.round(b.level * 100); upd(); b.addEventListener('levelchange', upd);
+}).catch(() => {});
+
+function onTracks(d) {
+  const now = performance.now();
+  if (lastArrival) maxGap = Math.max(maxGap, now - lastArrival);
+  lastArrival = now; lastMsgAt = now; st = d;
+  if (d.src_ts && rtts.length) {   // age of the newest camera frame behind this update
+    const l = coordNow() - d.src_ts * 1000;
+    if (l >= 0 && l < 10000) { latSamples.push(l); latWindow.push(l); if (latWindow.length > 50) latWindow.shift(); }
+  }
+}
+// report latency samples for the experiment logs
+setInterval(() => {
+  if (!latSamples.length) return;
+  send({ type: 'latency', samples_ms: latSamples.map(Math.round), max_gap_ms: Math.round(maxGap) });
+  latSamples = []; maxGap = 0;
+}, 5000);
+
+function onEvent(e) {
+  if (e.type === 'handoff' && e.helmet === HELMET) toast(`Hand-off: now in ${zoneName(e.dst)}`);
+  else if (e.type === 'node_dead') toast(`Fog node ${e.node} down`);
+  else if (e.type === 'failover_start') toast(`${e.substitute} now covering ${e.node}'s cameras`);
+  else if (e.type === 'failover_end') toast(`${e.node} back online`);
+  else if (e.type === 'helmet_lost' && e.helmet !== HELMET) toast(`Lost contact with helmet ${e.helmet}`);
+}
+
+// ------------------------------------------------------------------ compass
+function headingFrom(e) {
+  if (typeof e.webkitCompassHeading === 'number') return e.webkitCompassHeading;   // iOS
+  if (e.alpha == null) return null;
+  const r = Math.PI / 180, a = e.alpha * r, b = (e.beta || 0) * r, g = (e.gamma || 0) * r;
+  // Direction the BACK camera looks (phone upright on the helmet), W3C rotation order Z-X'-Y''
+  const vx = -Math.cos(a) * Math.sin(g) - Math.sin(a) * Math.sin(b) * Math.cos(g);
+  const vy = -Math.sin(a) * Math.sin(g) + Math.cos(a) * Math.sin(b) * Math.cos(g);
+  const h = Math.hypot(vx, vy) > Math.abs(Math.cos(b))
+    ? Math.atan2(vx, vy) / r      // phone upright: where the camera points
+    : 360 - e.alpha;              // phone flat: where the top edge points
+  return (h + 360) % 360;
+}
+function smoothAngle(prev, next, k) {
+  if (prev == null) return next;
+  const d = ((next - prev + 540) % 360) - 180;
+  return (prev + k * d + 360) % 360;
+}
+function startCompass() {
+  if (!window.isSecureContext) toast('Compass needs a secure page: see docs/SETUP.md, step "Helmet phone"');
+  const go = () => {
+    const onOri = e => { const h = headingFrom(e); if (h != null) compassDeg = smoothAngle(compassDeg, h, 0.25); };
+    if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOri);
+    else window.addEventListener('deviceorientation', onOri);
+    $('bCompass').classList.add('on'); $('bCompass').textContent = 'Compass on';
+    if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
+  };
+  if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    DeviceOrientationEvent.requestPermission().then(p => p === 'granted' ? go() : toast('Compass permission denied'))
+      .catch(err => toast(String(err)));
+  } else go();
+}
+// Heading relative to the floor plan: 0 = facing the map's +Y direction ("up" on the map)
+const floorHeading = () => (compassDeg == null || isNaN(alignDeg)) ? null : (compassDeg - alignDeg + 360) % 360;
+let sentHeading = null;
+setInterval(() => {
+  const h = floorHeading();
+  if (h == null) return;
+  if (sentHeading == null || Math.abs(((h - sentHeading + 540) % 360) - 180) > 2) { send({ type: 'heading', deg: Math.round(h) }); sentHeading = h; }
+}, 200);
+
+// ------------------------------------------------------------------ buttons
+$('bView').onclick = () => { view = view === 'radar' ? 'map' : 'radar'; $('bView').textContent = view === 'radar' ? 'Map' : 'Radar';
+  if (view === 'map') toast('Tap the map to set your position by hand'); };
+$('bCompass').onclick = startCompass;
+$('bAlign').onclick = () => {
+  if (compassDeg == null) { toast('Start the compass first'); return; }
+  alignDeg = compassDeg; localStorage.setItem('fs_align_' + HELMET, String(alignDeg));
+  toast('Aligned: you are facing the map\'s +Y direction');
+};
+$('bAll').onclick = () => { nearbyOnly = !nearbyOnly; $('bAll').textContent = nearbyOnly ? 'Nearby only' : 'All zones'; };
+cv.addEventListener('click', e => {
+  if (view !== 'map' || !mapT) return;
+  const x = mapT.bx0 + (e.clientX - mapT.ox) / mapT.k, y = mapT.by0 + (mapT.oy - e.clientY) / mapT.k;
+  send({ type: 'manual', x: +x.toFixed(2), y: +y.toFixed(2) });
+  toast(`Position set to (${x.toFixed(1)}, ${y.toFixed(1)}) m`);
+});
+
+// ------------------------------------------------------------------ drawing
+function resize() { const r = devicePixelRatio || 1; cv.width = innerWidth * r; cv.height = innerHeight * r; ctx.setTransform(r, 0, 0, r, 0, 0); }
+addEventListener('resize', resize); resize();
+
+function visibleTracks(me) {
+  if (!st) return [];
+  return st.tracks.filter(t => t.helmet !== HELMET && (!nearbyOnly || !me || !me.zone ||
+    t.zone === me.zone || (cfg.zones[me.zone] && cfg.zones[me.zone].neighbors.includes(t.zone))));
+}
+function median(a) { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; }
+
+function drawMe(x, y, deg, color) {
+  ctx.save(); ctx.translate(x, y);
+  if (deg != null) {
+    ctx.rotate(deg * Math.PI / 180);
+    ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(10, 10); ctx.lineTo(0, 5); ctx.lineTo(-10, 10); ctx.closePath();
+  } else { ctx.beginPath(); ctx.arc(0, 0, 9, 0, 2 * Math.PI); }
+  ctx.fillStyle = color; ctx.fill(); ctx.restore();
+}
+
+function drawRadar(W, H, me) {
+  const cx = W / 2, cy = H / 2 + 6, R = Math.min(W, H - 140) / 2 - 16, range = cfg.radar_range_m, k = R / range;
+  ctx.strokeStyle = '#163024'; ctx.fillStyle = '#4b6b5c'; ctx.lineWidth = 1; ctx.font = '11px system-ui';
+  for (let i = 1; i <= 4; i++) {
+    ctx.beginPath(); ctx.arc(cx, cy, R * i / 4, 0, 2 * Math.PI); ctx.stroke();
+    ctx.fillText(`${(range * i / 4).toFixed(0)} m`, cx + 4, cy - R * i / 4 + 12);
+  }
+  const fh = floorHeading();
+  ctx.fillStyle = '#9ca3af'; ctx.font = '12px system-ui'; ctx.textAlign = 'center';
+  ctx.fillText(fh == null ? 'MAP UP (no compass)' : 'HEADING UP', cx, cy - R - 6); ctx.textAlign = 'left';
+  if (!me || me.x == null) {
+    ctx.fillStyle = '#fbbf24'; ctx.font = '15px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('Position unknown: open Map and tap where you are', cx, cy); ctx.textAlign = 'left';
+    return;
+  }
+  const rot = fh == null ? 0 : fh * Math.PI / 180;
+  const S = (x, y) => { const dx = x - me.x, dy = y - me.y, b = Math.atan2(dx, dy) - rot, r = Math.hypot(dx, dy) * k;
+    return [cx + r * Math.sin(b), cy - r * Math.cos(b)]; };
+
+  ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.clip();
+  for (const [z, zz] of Object.entries(cfg.zones)) {           // walls
+    const [x0, y0, x1, y1] = zz.rect;
+    const pts = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(p => S(p[0], p[1]));
+    ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
+    ctx.strokeStyle = z === me.zone ? '#3b82f6' : '#475569'; ctx.lineWidth = 2; ctx.stroke();
+    const c = S((x0 + x1) / 2, (y0 + y1) / 2);
+    ctx.fillStyle = '#64748b'; ctx.font = '12px system-ui'; ctx.textAlign = 'center'; ctx.fillText(zz.name, c[0], c[1]); ctx.textAlign = 'left';
+  }
+  ctx.restore();
+
+  for (const t of visibleTracks(me)) {
+    const d = Math.hypot(t.x - me.x, t.y - me.y);
+    let [sx, sy] = S(t.x, t.y);
+    const out = d > range;
+    if (out) { const a = Math.atan2(sy - cy, sx - cx); sx = cx + R * Math.cos(a); sy = cy + R * Math.sin(a); }
+    const behind = t.zone !== me.zone;
+    ctx.globalAlpha = out ? 0.5 : 1;
+    ctx.beginPath(); ctx.arc(sx, sy, out ? 6 : 10, 0, 2 * Math.PI);
+    ctx.fillStyle = behind ? '#f59e0b' : '#22c55e'; ctx.fill();
+    ctx.fillStyle = '#e5e7eb'; ctx.font = '12px system-ui'; ctx.fillText(`${d.toFixed(1)} m`, sx + 13, sy + 4);
+    ctx.globalAlpha = 1;
+  }
+  drawMe(cx, cy, fh == null ? null : 0, '#60a5fa');
+  ctx.font = '12px system-ui';
+  ctx.fillStyle = '#22c55e'; ctx.fillText('● same room', 12, H - 76);
+  ctx.fillStyle = '#f59e0b'; ctx.fillText('● behind a wall', 110, H - 76);
+}
+
+function drawMap(W, H, me) {
+  const [bx0, by0, bx1, by1] = cfg.bounds, top = 56, bottom = 96;
+  const k = Math.min((W - 32) / (bx1 - bx0), (H - top - bottom) / (by1 - by0));
+  const ox = (W - k * (bx1 - bx0)) / 2, oy = top + ((H - top - bottom) + k * (by1 - by0)) / 2;
+  mapT = { bx0, by0, k, ox, oy };
+  const P = (x, y) => [ox + (x - bx0) * k, oy - (y - by0) * k];
+  ctx.strokeStyle = '#111827'; ctx.lineWidth = 1;                // 1 m grid
+  for (let x = Math.ceil(bx0); x <= bx1; x++) { const a = P(x, by0), b = P(x, by1); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+  for (let y = Math.ceil(by0); y <= by1; y++) { const a = P(bx0, y), b = P(bx1, y); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+  for (const [z, zz] of Object.entries(cfg.zones)) {
+    const [x0, y0, x1, y1] = zz.rect, a = P(x0, y1), b = P(x1, y0);
+    ctx.fillStyle = me && z === me.zone ? 'rgba(59,130,246,.12)' : 'rgba(255,255,255,.02)';
+    ctx.fillRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+    ctx.strokeStyle = me && z === me.zone ? '#3b82f6' : '#475569'; ctx.lineWidth = 2; ctx.strokeRect(a[0], a[1], b[0] - a[0], b[1] - a[1]);
+    ctx.fillStyle = '#94a3b8'; ctx.font = '13px system-ui'; ctx.fillText(`${zz.name} (${z})`, a[0] + 6, a[1] + 16);
+  }
+  if (st) for (const t of st.tracks) {
+    if (t.helmet === HELMET) continue;
+    const [sx, sy] = P(t.x, t.y);
+    ctx.beginPath(); ctx.arc(sx, sy, 8, 0, 2 * Math.PI);
+    ctx.fillStyle = me && t.zone === me.zone ? '#22c55e' : '#f59e0b'; ctx.fill();
+    ctx.fillStyle = '#e5e7eb'; ctx.font = '11px system-ui'; ctx.fillText(`#${t.id}`, sx + 10, sy + 4);
+  }
+  if (me && me.x != null) { const [mx, my] = P(me.x, me.y); drawMe(mx, my, floorHeading(), '#60a5fa'); }
+  if (st && st.nodes) {                                           // fog node status
+    let y = H - bottom + 18; ctx.font = '12px system-ui';
+    for (const [n, v] of Object.entries(st.nodes)) {
+      ctx.fillStyle = v.alive ? '#34d399' : '#f87171';
+      ctx.fillText(`${n}: ${v.alive ? 'OK' : 'DOWN'}${v.covered_by ? ' (covered by ' + v.covered_by + ')' : ''}`, 12, y); y += 16;
+    }
+  }
+}
+
+function frame() {
+  requestAnimationFrame(frame);
+  const W = innerWidth, H = innerHeight;
+  ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, W, H);
+  const age = performance.now() - lastMsgAt, banner = $('banner');
+  const linkUp = ws && ws.readyState === 1;
+  banner.style.display = (!linkUp || !st || age > 1000) ? 'block' : 'none';
+  banner.textContent = !linkUp ? 'NO LINK TO FOG NODE' : !st ? 'WAITING FOR DATA' : `NO DATA FOR ${(age / 1000).toFixed(1)} s`;
+  if (!cfg || !st) return;
+  const me = st.helmets ? st.helmets[HELMET] : null;
+  setPill('zone', me && me.zone ? zoneName(me.zone) + (me.source === 'manual' ? ' (manual)' : '') : 'position ?',
+          me && me.zone ? (me.source === 'manual' ? 'warn' : 'ok') : 'bad');
+  const vis = visibleTracks(me);
+  setPill('people', `${vis.length} ${vis.length === 1 ? 'person' : 'people'}`);
+  const m = median(latWindow);
+  setPill('lat', m == null ? 'latency –' : `latency ${m.toFixed(0)} ms`, m == null ? '' : m < 200 ? 'ok' : 'warn');
+  setPill('cmp', compassDeg == null ? 'compass off' : isNaN(alignDeg) ? 'compass: tap Align' : `heading ${floorHeading().toFixed(0)}°`,
+          compassDeg == null || isNaN(alignDeg) ? 'warn' : 'ok');
+  if (view === 'radar') drawRadar(W, H, me); else drawMap(W, H, me);
+}
+
+connect();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

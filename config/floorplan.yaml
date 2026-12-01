@@ -1,0 +1,60 @@
+# FogSight site configuration.
+# Every machine (zone nodes, coordinator, gateway) uses the SAME copy of this file.
+#
+# Floor coordinates are in metres. Pick one corner of the floor as the origin (0, 0).
+# x grows to the right and y grows "up" on your paper floor plan (seen from above).
+
+site: lab-demo
+
+broker:
+  host: 127.0.0.1        # IP of the coordinator laptop, e.g. 192.168.1.10 (127.0.0.1 = simulation on one PC)
+  port: 1883
+
+zones:
+  A:
+    name: Room 1
+    rect: [0.0, 0.0, 5.0, 4.0]     # x0, y0, x1, y1 in metres
+    neighbors: [B]                 # zones shown "through the wall" on the radar
+    cameras:
+      A1: {url: "http://192.168.1.21:8080/video"}
+      A2: {url: "http://192.168.1.22:8080/video"}
+  B:
+    name: Room 2
+    rect: [5.0, 0.0, 10.0, 4.0]
+    neighbors: [A]
+    cameras:
+      B1: {url: "http://192.168.1.23:8080/video"}
+      B2: {url: "http://192.168.1.24:8080/video"}
+
+# Doors are only used by the simulator, so the fake rescuer walks between rooms through them.
+doors:
+  - [5.0, 2.0]
+
+nodes:
+  node-a: {zone: A}
+  node-b: {zone: B}
+
+helmets:
+  H1: {aruco_id: 7}       # print ArUco marker 7 (dictionary DICT_4X4_50) and stick it on top of the helmet
+
+settings:
+  model: yolov8n.pt        # yolo11n.pt also works (same API)
+  conf: 0.4                # minimum detection confidence
+  imgsz: 640               # YOLO input size; 480 is faster, 640 is more accurate
+  device: null             # null = auto (GPU if available), "cpu", or 0 for the first GPU
+  detect_fps: 10           # target detections per second per camera
+  cover_fps: 5             # per-camera rate when covering a failed node's cameras
+  use_aruco: true          # find the helmet marker in camera frames
+  aruco_dict: DICT_4X4_50
+  merge_radius_m: 0.5      # detections from different cameras closer than this are one person
+  track_gate_m: 1.0        # max jump between two updates of the same track
+  track_max_age_s: 1.5     # drop a track not seen for this long
+  track_min_hits: 2        # updates needed before a track is shown (removes one-frame ghosts)
+  smoothing: 0.6           # 0..1, weight of the new position (1 = no smoothing)
+  stale_s: 0.5             # ignore detection messages older than this
+  publish_hz: 10           # how often the coordinator publishes merged tracks
+  heartbeat_s: 1.0         # node and helmet heartbeat period
+  heartbeat_timeout_s: 3.0 # missed for this long = node considered dead
+  mqtt_keepalive_s: 2      # broker fires a node's Last Will after ~1.5x this
+  summary_s: 5             # period of the summary sent to the cloud bridge
+  radar_range_m: 8         # radius shown on the helmet radar
