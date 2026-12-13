@@ -239,9 +239,14 @@ function drawRadar(W, H, me) {
     ctx.globalAlpha = out ? 0.5 : 1;
     ctx.beginPath(); ctx.arc(sx, sy, out ? 6 : 10, 0, 2 * Math.PI);
     ctx.fillStyle = behind ? '#f59e0b' : '#22c55e'; ctx.fill();
-    ctx.fillStyle = '#e5e7eb'; ctx.font = '12px system-ui'; ctx.fillText(`${d.toFixed(1)} m`, sx + 13, sy + 4);
+    ctx.fillStyle = '#e5e7eb'; ctx.font = 'bold 15px system-ui'; ctx.fillText(`${d.toFixed(1)} m`, sx + 13, sy + 5);
     ctx.globalAlpha = 1;
   }
+  const near = visibleTracks(me).map(t => Math.hypot(t.x - me.x, t.y - me.y)).sort((a, b) => a - b);
+  ctx.fillStyle = '#fbbf24'; ctx.font = 'bold 20px system-ui'; ctx.textAlign = 'center';
+  ctx.fillText(near.length ? `Nearest person: ${near[0].toFixed(1)} m  (${near.length} in view)` : 'No people detected',
+               cx, Math.min(cy + R + 28, H - 100));   // stay above the legend and button bar
+  ctx.textAlign = 'left';
   drawMe(cx, cy, fh == null ? null : 0, '#60a5fa');
   ctx.font = '12px system-ui';
   ctx.fillStyle = '#22c55e'; ctx.fillText('● same room', 12, H - 76);
@@ -269,7 +274,8 @@ function drawMap(W, H, me) {
     const [sx, sy] = P(t.x, t.y);
     ctx.beginPath(); ctx.arc(sx, sy, 8, 0, 2 * Math.PI);
     ctx.fillStyle = me && t.zone === me.zone ? '#22c55e' : '#f59e0b'; ctx.fill();
-    ctx.fillStyle = '#e5e7eb'; ctx.font = '11px system-ui'; ctx.fillText(`#${t.id}`, sx + 10, sy + 4);
+    const dm = me && me.x != null ? `  ${Math.hypot(t.x - me.x, t.y - me.y).toFixed(1)} m` : '';
+    ctx.fillStyle = '#e5e7eb'; ctx.font = '12px system-ui'; ctx.fillText(`#${t.id}${dm}`, sx + 10, sy + 4);
   }
   if (me && me.x != null) { const [mx, my] = P(me.x, me.y); drawMe(mx, my, floorHeading(), '#60a5fa'); }
   if (st && st.nodes) {                                           // fog node status

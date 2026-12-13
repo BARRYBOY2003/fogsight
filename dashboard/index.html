@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FogSight control room</title>
+<style>
+  :root {
+    --bg: #0b0f14; --panel: #131a22; --line: #223040; --text: #e6edf3; --muted: #8b9bab;
+    --ok: #2ecc71; --bad: #ff4d4f; --warn: #f5a623; --accent: #3fa9f5; --helmet: #ffcc00;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 15px/1.35 "Segoe UI", system-ui, sans-serif; }
+  body { display: grid; grid-template-rows: auto 1fr; height: 100vh; overflow: hidden; }
+  header { display: flex; align-items: center; gap: 18px; padding: 10px 18px;
+    border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 20px; margin: 0; letter-spacing: .5px; }
+  header h1 b { color: var(--accent); }
+  .pill { padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 600;
+    background: #1d2a38; color: var(--muted); text-transform: uppercase; }
+  .pill.live { background: #3a1616; color: #ff7b7b; }
+  .stats { margin-left: auto; display: flex; gap: 10px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 6px 14px; min-width: 120px; }
+  .stat .v { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+  main { display: grid; grid-template-columns: 1.05fr 1.25fr .9fr; gap: 12px; padding: 12px; min-height: 0; }
+  .col { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 10px 12px; display: flex; flex-direction: column; min-height: 0; }
+  .panel h2 { margin: 0 0 8px; font-size: 12px; color: var(--muted); text-transform: uppercase;
+    letter-spacing: .8px; display: flex; justify-content: space-between; }
+  .cam { flex: 1; }
+  .sim .cam { flex: 0 0 auto; }
+  .sim .cam .view { min-height: 64px; flex: 0 0 auto; padding: 8px 0 28px; }
+  .cam .view { flex: 1; background: #000; border-radius: 8px; display: flex; align-items: center;
+    justify-content: center; overflow: hidden; position: relative; min-height: 0; }
+  .cam img { width: 100%; height: 100%; object-fit: contain; }
+  .cam .empty { color: var(--muted); text-align: center; padding: 10px; font-size: 14px; }
+  .cam .who { position: absolute; left: 8px; bottom: 8px; background: rgba(0,0,0,.7);
+    padding: 2px 8px; border-radius: 6px; font-size: 12px; }
+  .map { flex: 1; }
+  .map canvas { flex: 1; width: 100%; min-height: 0; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; }
+  .nodes { display: grid; gap: 8px; }
+  .node { display: grid; grid-template-columns: 14px 1fr auto; gap: 4px 10px; align-items: center;
+    padding: 8px 10px; border-radius: 10px; background: #0f151c; border: 1px solid var(--line); }
+  .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--muted); }
+  .node.ok .dot { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  .node.bad { border-color: var(--bad); }
+  .node.bad .dot { background: var(--bad); box-shadow: 0 0 12px var(--bad); animation: blink 1s infinite; }
+  .node.warn .dot { background: var(--warn); box-shadow: 0 0 10px var(--warn); }
+  @keyframes blink { 50% { opacity: .3; } }
+  .node .name { font-weight: 600; }
+  .node .sub { grid-column: 2 / 4; font-size: 12px; color: var(--muted); }
+  button { font: inherit; font-size: 12px; font-weight: 600; border: 0; border-radius: 7px;
+    padding: 5px 10px; cursor: pointer; color: #fff; }
+  button.kill { background: #a8262a; }
+  button.start { background: #1f7a45; }
+  button:disabled { opacity: .35; cursor: default; }
+  .flow { font-size: 12px; color: var(--muted); display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; }
+  .flow b { color: var(--text); font-variant-numeric: tabular-nums; text-align: right; }
+  .events { flex: 1; overflow: hidden; }
+  .events ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+  .events li { padding: 6px 8px; border-radius: 8px; margin-bottom: 6px; background: #0f151c;
+    border-left: 4px solid var(--muted); font-size: 14px; animation: pop .5s; }
+  .events li .t { color: var(--muted); font-size: 11px; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .events li.bad { border-color: var(--bad); }
+  .events li.warn { border-color: var(--warn); }
+  .events li.ok { border-color: var(--ok); }
+  .events li.info { border-color: var(--accent); }
+  @keyframes pop { from { background: #2a3a4c; transform: translateX(8px); } }
+  .banner { position: fixed; left: 50%; top: 80px; transform: translateX(-50%); padding: 14px 28px;
+    border-radius: 12px; font-size: 24px; font-weight: 700; display: none; z-index: 9;
+    box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+  .banner.show { display: block; animation: pop .4s; }
+  .helmet-link { font-size: 12px; color: var(--muted); }
+  .helmet-link b { color: var(--helmet); }
+  .disconnected { position: fixed; inset: 0; background: rgba(0,0,0,.75); display: none;
+    align-items: center; justify-content: center; font-size: 22px; z-index: 10; }
+</style>
+</head>
+<body>
+<header>
+  <h1><b>FogSight</b> control room</h1>
+  <span id="mode" class="pill">…</span>
+  <span class="helmet-link">Helmet radar on the phone: <b id="helmetUrl">…</b></span>
+  <div class="stats">
+    <div class="stat"><div class="v" id="people">0</div><div class="k">People on floor</div></div>
+    <div class="stat"><div class="v" id="rate">0</div><div class="k">MQTT msgs / s</div></div>
+    <div class="stat"><div class="v" id="kb">0</div><div class="k">Network KB / s</div></div>
+    <div class="stat"><div class="v" id="lat">–</div><div class="k">Camera → radar ms</div></div>
+  </div>
+</header>
+
+<main>
+  <section class="col" id="cams"></section>
+
+  <section class="col">
+    <div class="panel map">
+      <h2><span>Floor map (what the coordinator sees)</span><span id="mapInfo"></span></h2>
+      <canvas id="map"></canvas>
+      <div class="legend">
+        <span><i style="background:var(--accent)"></i>person</span>
+        <span><i style="background:var(--helmet)"></i>rescuer (helmet)</span>
+        <span><i style="background:var(--bad)"></i>zone with dead node</span>
+      </div>
+    </div>
+    <div class="panel">
+      <h2><span>Messages per second, by topic</span></h2>
+      <div class="flow" id="flow"></div>
+    </div>
+  </section>
+
+  <section class="col">
+    <div class="panel">
+      <h2><span>Nodes</span><span>green = alive · red = dead</span></h2>
+      <div class="nodes" id="nodes"></div>
+    </div>
+    <div class="panel events">
+      <h2><span>Events (failover · hand-off)</span></h2>
+      <ul id="events"></ul>
+    </div>
+  </section>
+</main>
+
+<div class="banner" id="banner"></div>
+<div class="disconnected" id="disc">Reconnecting to the demo launcher …</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let site = null, state = null;
+
+const EVENT_TEXT = {
+  node_dead:       e => [`💥 ${e.node} is DEAD (${e.reason || "no heartbeat"})`, "bad"],
+  failover_start:  e => [`🔁 FAILOVER: ${e.substitute} takes cameras ${(e.cameras||[]).join(", ")} of ${e.node}`, "warn"],
+  failover_failed: e => [`⛔ Failover failed for ${e.node}: ${e.reason}`, "bad"],
+  node_up:         e => [`✅ ${e.node} is back (${e.reason || "online"})`, "ok"],
+  failover_end:    e => [`↩️ ${e.substitute} gives cameras ${(e.cameras||[]).join(", ")} back to ${e.node}`, "ok"],
+  handoff:         e => [`🚶 HAND-OFF: rescuer ${e.helmet} ${zoneName(e.src)} → ${zoneName(e.dst)}`, "info"],
+  helmet_lost:     e => [`📵 Helmet ${e.helmet} lost`, "bad"],
+  helmet_back:     e => [`📱 Helmet ${e.helmet} back`, "ok"],
+};
+const zoneName = z => (site && site.zones[z] ? site.zones[z].name : z);
+
+function banner(text, kind) {
+  const b = $("banner");
+  b.textContent = text;
+  b.style.background = kind === "bad" ? "#a8262a" : kind === "warn" ? "#a86a10" : kind === "ok" ? "#1f7a45" : "#1d5f99";
+  b.className = "banner show";
+  clearTimeout(banner.t);
+  banner.t = setTimeout(() => b.className = "banner", 3500);
+}
+
+function addEvent(e, live) {
+  const f = EVENT_TEXT[e.type] || (x => [`${x.type} ${JSON.stringify(x)}`, "info"]);
+  const [text, kind] = f(e);
+  const li = document.createElement("li");
+  li.className = kind;
+  const t = new Date((e.ts || e._rt) * 1000).toLocaleTimeString();
+  li.innerHTML = `<span class="t">${t}</span>`;
+  li.appendChild(document.createTextNode(text));
+  const ul = $("events");
+  ul.prepend(li);
+  while (ul.children.length > 30) ul.lastChild.remove();
+  if (live && kind !== "info") banner(text, kind);
+}
+
+// ---------------------------------------------------------------- cameras
+function buildCams() {
+  const box = $("cams");
+  box.innerHTML = "";
+  for (const [zid, z] of Object.entries(site.zones)) {
+    for (const cam of z.cameras) {
+      const p = document.createElement("div");
+      p.className = "panel cam";
+      p.innerHTML = `<h2><span>Camera ${cam} · ${z.name}</span><span id="camfps-${cam}"></span></h2>
+        <div class="view"><div class="empty" id="camempty-${cam}">${site.mode === "sim"
+          ? "Simulation: no video (people are generated)."
+          : "Waiting for frames …"}</div>
+          <img id="cam-${cam}" style="display:none" alt="">
+          <span class="who" id="camwho-${cam}"></span></div>`;
+      box.appendChild(p);
+    }
+  }
+  document.body.classList.toggle("sim", site.mode === "sim");
+  if (site.mode !== "sim") setInterval(refreshCams, 250);
+}
+
+function refreshCams() {
+  for (const z of Object.values(site.zones)) for (const cam of z.cameras) {
+    const img = $("cam-" + cam);
+    if (img.dataset.busy) continue;
+    img.dataset.busy = 1;
+    const n = new Image();
+    n.onload = () => { img.src = n.src; img.style.display = ""; $("camempty-" + cam).style.display = "none"; delete img.dataset.busy; };
+    n.onerror = () => { delete img.dataset.busy; };
+    n.src = `/cam/${cam}.jpg?t=${Date.now()}`;
+  }
+}
+
+function camOwner(cam) {
+  if (!state) return null;
+  for (const [n, h] of Object.entries(state.health || {})) {
+    const c = h.cameras && h.cameras[cam];
+    if (c && h.age < 3 && nodeAlive(n)) return { node: n, ...c };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- nodes
+function nodeAlive(n) {
+  const coord = state && state.tracks && state.tracks.nodes && state.tracks.nodes[n];
+  if (coord) return coord.alive;
+  return state && state.status[n] === "online";
+}
+
+function buildNodes() {
+  const box = $("nodes");
+  box.innerHTML = "";
+  const rows = [["broker", "MQTT broker", "the post office"], ["coordinator", "Coordinator", "merges zones, failover"],
+                ["gateway", "Helmet gateway", "web page + WebSocket for the helmet"]];
+  for (const [id, name, sub] of rows) box.appendChild(nodeRow(id, name, sub, false));
+  for (const [n, zid] of Object.entries(site.nodes))
+    box.appendChild(nodeRow(n, `Zone node ${n}`, `${zoneName(zid)}`, true));
+}
+
+function nodeRow(id, name, sub, buttons) {
+  const d = document.createElement("div");
+  d.className = "node";
+  d.id = "node-" + id;
+  d.innerHTML = `<span class="dot"></span><span class="name">${name}</span>
+    <span>${buttons ? `<button class="kill" data-n="${id}">Crash</button> <button class="start" data-n="${id}">Restart</button>` : ""}</span>
+    <span class="sub" id="nodesub-${id}">${sub}</span>`;
+  if (buttons) {
+    d.querySelector(".kill").onclick = () => act(id, "crash");
+    d.querySelector(".start").onclick = () => act(id, "start");
+  }
+  return d;
+}
+
+async function act(node, action) {
+  await fetch(`/api/${node}/${action}`, { method: "POST" });
+}
+
+function renderNodes() {
+  const set = (id, cls, sub) => {
+    const el = $("node-" + id);
+    if (!el) return;
+    el.className = "node " + cls;
+    if (sub != null) $("nodesub-" + id).textContent = sub;
+  };
+  set("broker", "ok", "the post office · " + state.msgs_per_s + " msgs/s through it");
+  const coordFresh = state.tracks && (Date.now() / 1000 - state.tracks.ts) < 3;
+  set("coordinator", coordFresh ? "ok" : "bad", coordFresh ? "merges zones, runs failover" : "NO OUTPUT");
+  set("gateway", state.status.gateway === "online" || (state.procs && state.procs.gateway) ? "ok" : "bad", null);
+  for (const [n, zid] of Object.entries(site.nodes)) {
+    const alive = nodeAlive(n);
+    const h = state.health[n];
+    const coord = state.tracks && state.tracks.nodes && state.tracks.nodes[n];
+    let sub = zoneName(zid);
+    if (alive && h) {
+      const cams = Object.entries(h.cameras || {}).map(([c, v]) =>
+        `${c}${v.covering_for ? " (covering " + v.covering_for + ")" : ""} ${v.det_fps}/s`).join(", ");
+      sub += ` · ${cams || "no cameras"}` + (h.infer_ms ? "" : "") + (h.cpu != null ? ` · CPU ${Math.round(h.cpu * 100)}%` : "");
+    } else if (!alive) {
+      sub += coord && coord.covered_by ? ` · DEAD, covered by ${coord.covered_by}` : " · DEAD";
+    }
+    const covering = h && alive && Object.values(h.cameras || {}).some(v => v.covering_for);
+    set(n, alive ? (covering ? "warn" : "ok") : "bad", sub);
+    const procAlive = state.procs ? state.procs[n] : true;
+    const el = $("node-" + n);
+    el.querySelector(".kill").disabled = !procAlive;
+    el.querySelector(".start").disabled = procAlive;
+  }
+}
+
+// ---------------------------------------------------------------- cameras status
+function renderCamLabels() {
+  for (const z of Object.values(site.zones)) for (const cam of z.cameras) {
+    const o = camOwner(cam);
+    const who = $("camwho-" + cam);
+    if (o) {
+      who.textContent = `processed by ${o.node}${o.covering_for ? " (FAILOVER for " + o.covering_for + ")" : ""}`;
+      who.style.color = o.covering_for ? "var(--warn)" : "var(--ok)";
+      $("camfps-" + cam).textContent = `${o.det_fps} det/s${o.infer_ms ? " · YOLO " + o.infer_ms + " ms" : ""}`;
+    } else {
+      who.textContent = "no node is processing this camera";
+      who.style.color = "var(--bad)";
+      $("camfps-" + cam).textContent = "";
+    }
+  }
+}
+
+// ---------------------------------------------------------------- map
+const trails = {};
+function drawMap() {
+  const cv = $("map"), r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  if (cv.width !== Math.round(r.width * dpr) || cv.height !== Math.round(r.height * dpr)) {
+    cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+  }
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, r.width, r.height);
+  if (!site) return;
+  const rects = Object.values(site.zones).map(z => z.rect);
+  const x0 = Math.min(...rects.map(q => q[0])), y0 = Math.min(...rects.map(q => q[1]));
+  const x1 = Math.max(...rects.map(q => q[2])), y1 = Math.max(...rects.map(q => q[3]));
+  const pad = 26, s = Math.min((r.width - 2 * pad) / (x1 - x0), (r.height - 2 * pad) / (y1 - y0));
+  const ox = (r.width - s * (x1 - x0)) / 2, oy = (r.height - s * (y1 - y0)) / 2;
+  const X = x => ox + (x - x0) * s, Y = y => oy + (y1 - y) * s;   // y up, like the floor plan
+
+  const deadZones = new Set();
+  for (const [n, zid] of Object.entries(site.nodes)) if (state && !nodeAlive(n)) deadZones.add(zid);
+  for (const [zid, z] of Object.entries(site.zones)) {
+    const [a, b, c, d] = z.rect;
+    g.fillStyle = deadZones.has(zid) ? "rgba(255,77,79,.10)" : "rgba(63,169,245,.05)";
+    g.strokeStyle = deadZones.has(zid) ? "#ff4d4f" : "#2c4258";
+    g.lineWidth = 2;
+    g.fillRect(X(a), Y(d), (c - a) * s, (d - b) * s);
+    g.strokeRect(X(a), Y(d), (c - a) * s, (d - b) * s);
+    g.fillStyle = "#8b9bab"; g.font = "600 14px Segoe UI";
+    g.fillText(`${z.name}  (${zid})`, X(a) + 8, Y(d) + 20);
+    if (deadZones.has(zid)) { g.fillStyle = "#ff4d4f"; g.fillText("node dead: other node covers it", X(a) + 8, Y(d) + 38); }
+  }
+  // 1 m grid ticks
+  g.fillStyle = "#4a5a6a"; g.font = "11px Segoe UI";
+  for (let x = Math.ceil(x0); x <= x1; x++) g.fillText(x + "m", X(x) - 6, Y(y0) + 16);
+
+  const tr = state && state.tracks;
+  if (!tr) return;
+  const now = Date.now();
+  for (const t of tr.tracks) {
+    const k = t.id;
+    (trails[k] = trails[k] || []).push([t.x, t.y, now]);
+  }
+  for (const k of Object.keys(trails)) {
+    trails[k] = trails[k].filter(p => now - p[2] < 3000);
+    if (!trails[k].length) delete trails[k];
+  }
+  for (const pts of Object.values(trails)) {
+    g.strokeStyle = "rgba(63,169,245,.35)"; g.lineWidth = 2; g.beginPath();
+    pts.forEach((p, i) => i ? g.lineTo(X(p[0]), Y(p[1])) : g.moveTo(X(p[0]), Y(p[1])));
+    g.stroke();
+  }
+  // Distance from the firefighter (the track wearing a helmet marker) to every other person.
+  const ff = tr.tracks.find(t => t.helmet);
+  if (ff) {
+    g.font = "bold 12px Segoe UI";
+    for (const t of tr.tracks) {
+      if (t.helmet) continue;
+      const d = Math.hypot(t.x - ff.x, t.y - ff.y);
+      g.strokeStyle = "rgba(255,204,0,.55)"; g.lineWidth = 1.5; g.setLineDash([6, 5]);
+      g.beginPath(); g.moveTo(X(ff.x), Y(ff.y)); g.lineTo(X(t.x), Y(t.y)); g.stroke();
+      g.setLineDash([]);
+      const mx = (X(ff.x) + X(t.x)) / 2, my = (Y(ff.y) + Y(t.y)) / 2, label = `${d.toFixed(1)} m`;
+      const w = g.measureText(label).width + 8;
+      g.fillStyle = "#0b0f14"; g.fillRect(mx - w / 2, my - 9, w, 17);
+      g.fillStyle = "#ffcc00"; g.fillText(label, mx - w / 2 + 4, my + 4);
+    }
+  }
+  for (const t of tr.tracks) {
+    const hel = !!t.helmet;
+    g.beginPath(); g.arc(X(t.x), Y(t.y), hel ? 11 : 8, 0, 7);
+    g.fillStyle = hel ? "#ffcc00" : "#3fa9f5"; g.fill();
+    g.strokeStyle = "#0b0f14"; g.lineWidth = 2; g.stroke();
+    g.fillStyle = "#e6edf3"; g.font = "12px Segoe UI";
+    g.fillText(hel ? `${t.helmet} (rescuer)` : `#${t.id}`, X(t.x) + 13, Y(t.y) - 8);
+    if (t.cams && t.cams.length > 1) { g.fillStyle = "#8b9bab"; g.fillText(`seen by ${t.cams.join("+")}`, X(t.x) + 13, Y(t.y) + 7); }
+  }
+  for (const [hid, h] of Object.entries(tr.helmets || {})) {
+    if (h.x == null || h.heading == null) continue;
+    const a = (h.heading - 90) * Math.PI / 180;     // heading 0 = +Y (up on the map)
+    g.strokeStyle = "#ffcc00"; g.lineWidth = 3; g.beginPath();
+    g.moveTo(X(h.x), Y(h.y)); g.lineTo(X(h.x) + 30 * Math.cos(a), Y(h.y) + 30 * Math.sin(a)); g.stroke();
+  }
+  $("mapInfo").textContent = `${tr.tracks.length} tracked`;
+}
+
+// ---------------------------------------------------------------- numbers
+const KIND = { zone: "zone/+/detections (nodes → coordinator)", floor: "floor/* (coordinator → gateway)",
+               node: "node/+/health|status (heartbeats)", helmet: "helmet/+/* (phone → coordinator)",
+               events: "events (failover, hand-off)", time: "time/* (clock sync)",
+               coordinator: "coordinator/status", gateway: "gateway/status" };
+function renderNumbers() {
+  $("rate").textContent = state.msgs_per_s;
+  $("kb").textContent = state.kb_per_s.toFixed(1);
+  $("lat").textContent = state.latency_ms == null ? "–" : state.latency_ms;
+  $("people").textContent = state.tracks ? state.tracks.tracks.length : 0;
+  const rows = Object.entries(state.per_kind).sort((a, b) => b[1] - a[1]);
+  $("flow").innerHTML = rows.map(([k, v]) => `<span>${KIND[k] || k}</span><b>${v}</b>`).join("") ||
+    "<span>no messages yet</span><b></b>";
+}
+
+// ---------------------------------------------------------------- socket
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => $("disc").style.display = "none";
+  ws.onclose = () => { $("disc").style.display = "flex"; setTimeout(connect, 1000); };
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "config") {
+      const first = !site;
+      site = m;
+      $("mode").textContent = m.mode === "sim" ? "simulation" : "live cameras";
+      $("mode").className = "pill" + (m.mode === "sim" ? "" : " live");
+      $("helmetUrl").textContent = m.helmet_url;
+      $("events").innerHTML = "";
+      if (first) { buildCams(); }
+      buildNodes();
+    } else if (m.type === "event") {
+      addEvent(m.data, Date.now() / 1000 - m.data._rt < 2);
+    } else if (m.type === "state") {
+      state = m;
+      if (site) { renderNumbers(); renderNodes(); renderCamLabels(); }
+    }
+  };
+}
+(function loop() { drawMap(); requestAnimationFrame(loop); })();
+connect();
+</script>
+</body>
+</html>

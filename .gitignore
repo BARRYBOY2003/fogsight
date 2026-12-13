@@ -7,3 +7,4 @@ config/certs/
 *.key
 .venv/
 venv/
+*.log

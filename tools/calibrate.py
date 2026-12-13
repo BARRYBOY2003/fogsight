@@ -31,6 +31,18 @@ from fogsight.common import CALIBRATION_DIR, cameras, load_config  # noqa: E402
 from fogsight.homography import CameraCalibration  # noqa: E402
 
 
+SHOTS_DIR = Path(__file__).resolve().parent.parent / "runs" / "presentation"
+SHOT_NAME = "camera"   # set in main(): screenshots are saved as <camera>_1_points.jpg, _2_grid.jpg
+
+
+def save_shot(img: np.ndarray, part: str) -> None:
+    """Save a copy of what the window shows, for the presentation slides."""
+    SHOTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = SHOTS_DIR / f"{SHOT_NAME}_{part}.jpg"
+    cv2.imwrite(str(path), img)
+    print(f"  screenshot saved: {path}")
+
+
 def parse_pairs(text: str) -> list[tuple[float, float]]:
     return [tuple(float(v) for v in p.replace(" ", "").split(",")) for p in text.split(";") if p.strip()]
 
@@ -73,6 +85,7 @@ def click_points(img: np.ndarray, title: str) -> list[tuple[float, float]]:
         k = cv2.waitKey(20) & 0xFF
         if k in (13, 10, 32):
             if len(pts) >= 4:
+                save_shot(view, "1_points")
                 break
             print("need at least 4 points")
         if k == 27:
@@ -104,10 +117,16 @@ def check_view(img: np.ndarray, cal: CameraCalibration, rect, title: str, pts=No
     x0, y0, x1, y1 = rect
     x0, y0, x1, y1 = int(np.floor(x0)) - 1, int(np.floor(y0)) - 1, int(np.ceil(x1)) + 1, int(np.ceil(y1)) + 1
 
+    # H is only defined up to scale, so the sign of "in front of the camera" is taken from a
+    # pixel that surely shows the floor: the bottom middle of the calibration image.
+    cw, ch = cal.image_size
+    f0 = cal.H @ np.array([cw / 2, ch * 0.95, 1.0])
+    front = np.sign(Hinv[2] @ (f0 / f0[2]))
+
     def to_px(fx, fy):
         q = cv2.perspectiveTransform(np.array([[[fx, fy]]], dtype=np.float64), Hinv)[0, 0]
         d = Hinv[2] @ np.array([fx, fy, 1.0])
-        return (q[0] * sx, q[1] * sy), d > 0  # d <= 0: point is behind the camera
+        return (q[0] * sx, q[1] * sy), d * front > 0  # other sign: point is behind the camera
 
     def line(a, b, color):
         n = 40
@@ -136,6 +155,7 @@ def check_view(img: np.ndarray, cal: CameraCalibration, rect, title: str, pts=No
         for u, v in pts:
             cv2.circle(base, (int(u * sx), int(v * sy)), 5, (0, 0, 255), -1)
 
+    save_shot(base, "2_grid")
     mouse = [None]
     cv2.namedWindow(title, cv2.WINDOW_NORMAL)
     cv2.setMouseCallback(title, lambda ev, x, y, f, p: mouse.__setitem__(0, (x, y)))
@@ -156,12 +176,16 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config")
     ap.add_argument("--camera", required=True)
+    ap.add_argument("--source", help="camera source instead of the URL in floorplan.yaml: "
+                    "webcam index (Iriun: 0 or 1) or a stream URL")
     ap.add_argument("--image", help="use this image instead of grabbing from the camera")
     ap.add_argument("--image-points", help='"u,v;u,v;..." pixel points (skips clicking)')
     ap.add_argument("--floor-points", help='"x,y;x,y;..." floor points in metres (skips typing)')
     ap.add_argument("--check", action="store_true", help="only show the saved calibration")
     ap.add_argument("--no-gui", action="store_true", help="do not open the check window")
     a = ap.parse_args()
+    global SHOT_NAME
+    SHOT_NAME = a.camera
 
     cfg = load_config(a.config)
     cam = cameras(cfg)[a.camera]
@@ -175,8 +199,9 @@ def main():
     elif a.check and snap.exists():
         img = cv2.imread(str(snap))
     else:
-        print(f"grabbing a frame from {cam['url']} ...")
-        img = grab_frame(cam["url"])
+        src = a.source or cam["url"]
+        print(f"grabbing a frame from {src} ...")
+        img = grab_frame(src)
     CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
     if not a.check:
         cv2.imwrite(str(snap), img)

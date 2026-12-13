@@ -4,6 +4,7 @@ Run one per zone, on the laptop that serves that zone:
     python -m fogsight.zone_node --node node-a
     python -m fogsight.zone_node --node node-a --show                  # with video windows
     python -m fogsight.zone_node --node node-a --source A1=test.mp4    # a file instead of a phone
+    python -m fogsight.zone_node --node node-a --preview runs/preview   # frames for the control room
 
 Only small JSON messages leave this machine. The video never does.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import threading
 import time
@@ -33,8 +35,12 @@ except ImportError:  # CPU load is optional
 
 class ZoneNode:
     def __init__(self, cfg: dict, node: str, show: bool = False,
-                 sources: dict[str, str] | None = None, log=None):
+                 sources: dict[str, str] | None = None, log=None, preview: str | None = None):
         self.cfg, self.node, self.show, self.log = cfg, node, show, log
+        self.preview = preview            # folder for annotated JPEGs (demo control room only)
+        self._preview_t: dict[str, float] = {}
+        if preview:
+            os.makedirs(preview, exist_ok=True)
         self.s = cfg["settings"]
         self.zone = node_zone(cfg, node)
         self.allcams = cameras(cfg)
@@ -152,10 +158,30 @@ class ZoneNode:
 
         self.infer_ms[cam].append(infer_ms)
         self.processed[cam] += 1
-        if self.show:
-            self._draw(cam, frame, boxes, people, helmet_of_box, infer_ms)
+        want_preview = self.preview and time.time() - self._preview_t.get(cam, 0) >= 0.2
+        if self.show or want_preview:
+            img = self._draw(cam, frame, boxes, people, helmet_of_box, infer_ms)
+            if self.show:
+                cv2.imshow(f"{self.node} {cam}", img)
+            if want_preview:
+                self._preview_t[cam] = time.time()
+                self._write_preview(cam, img)
 
-    def _draw(self, cam, frame, boxes, people, helmet_of_box, infer_ms) -> None:
+    def _write_preview(self, cam: str, img: np.ndarray) -> None:
+        """Small JPEG on the local disk for the control-room page. Never sent on the network."""
+        small = cv2.resize(img, (640, int(640 * img.shape[0] / img.shape[1])))
+        ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        if not ok:
+            return
+        path = os.path.join(self.preview, f"{cam}.jpg")
+        try:
+            with open(path + ".tmp", "wb") as f:
+                f.write(buf.tobytes())
+            os.replace(path + ".tmp", path)
+        except OSError:
+            pass  # the page is reading the old frame right now: skip this one
+
+    def _draw(self, cam, frame, boxes, people, helmet_of_box, infer_ms) -> np.ndarray:
         img = frame.copy()
         for i, b in enumerate(boxes):
             x1, y1, x2, y2 = map(int, b[:4])
@@ -169,7 +195,7 @@ class ZoneNode:
         if cam in self.covering:
             tag += f"  COVERING {self.covering[cam]}"
         cv2.putText(img, tag, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-        cv2.imshow(f"{self.node} {cam}", img)
+        return img
 
     # ------------------------------------------------------------------ heartbeat
     def _heartbeat_loop(self) -> None:
@@ -258,12 +284,14 @@ def main() -> None:
     ap.add_argument("--show", action="store_true", help="show camera windows with detections")
     ap.add_argument("--source", action="append", default=[], metavar="CAM=SRC",
                     help="override a camera source (file, webcam index, URL); repeatable")
+    ap.add_argument("--preview", metavar="DIR",
+                    help="write annotated frames to DIR for the demo control room (local disk only)")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()
     log = setup_logging(a.node, a.verbose)
     cfg = load_config(a.config)
     sources = dict(s.split("=", 1) for s in a.source)
-    ZoneNode(cfg, a.node, a.show, sources, log).run()
+    ZoneNode(cfg, a.node, a.show, sources, log, a.preview).run()
 
 
 if __name__ == "__main__":

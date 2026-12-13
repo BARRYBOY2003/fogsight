@@ -34,6 +34,20 @@ python tools/prefetch.py        # download YOLO weights while you still have int
 
 Install Mosquitto 2.x and start it with `mosquitto -c config/mosquitto.conf`.
 
+## One-click demo (control room)
+
+Double-click `start_demo.bat`, or:
+
+    python tools/demo.py                 # live: A1 = webcam 1, B1 = webcam 0
+    python tools/demo.py --a1 0 --b1 1   # swap the cameras (index or IP Webcam URL)
+    python tools/demo.py --sim           # no cameras: simulated people
+
+It starts the broker (if none runs), the coordinator, the helmet gateway and both
+zone nodes, then opens the control room at http://localhost:8100 : both cameras
+with YOLO boxes, the floor map, node status, MQTT messages per second, latency
+and the failover / hand-off events. The Crash and Restart buttons kill and restart
+a zone node, to show failover live. Ctrl+C stops everything. Logs: `runs/demo/`.
+
 ## Run with no hardware (one laptop)
 
 ```
@@ -62,6 +76,14 @@ python tools/analyze.py runs/run-<time>.jsonl
 ```
 python -m pytest -q
 ```
+
+## Demo videos
+
+Recordings of the live system are in [`demo/`](demo/):
+
+- [`FogSight_demo.mp4`](demo/FogSight_demo.mp4): full demo run (about 1 min 33 s)
+- [`FogSight_demo_cut.mp4`](demo/FogSight_demo_cut.mp4): edited cut (about 1 min 30 s)
+- [`FogSight_demo2.mp4`](demo/FogSight_demo2.mp4): second run (about 59 s)
 
 ## Status
 
